@@ -1,58 +1,129 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Job Tracker API
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+A Laravel REST API for tracking job applications and checking how well a resume matches a job
+description. It uses IBM Watson Natural Language Understanding (NLU) to pull keywords out of job
+descriptions and resumes, and stores everything in PostgreSQL on Supabase.
 
-## About Laravel
+**Status:** built in June 2026. The hosted demo is offline (the Watson NLU free tier ended), but
+the full code is here and runs locally with your own Watson and Postgres credentials.
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+## What it does
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+- **Track applications** through a status pipeline: `saved` → `applied` → `interview` → `offer` / `rejected`.
+- **Analyze job descriptions.** When you save a job, the API sends the description to Watson NLU
+  and stores the top 20 keywords, categories and sentiment with the record.
+- **Match a resume to a job.** Upload a PDF resume and paste a job description. The API extracts
+  the resume text, runs both through Watson NLU, and returns a 0–100% match score with matched
+  skills, missing skills and a short recommendation.
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Stack
 
-## Learning Laravel
+| Layer | Tech |
+|---|---|
+| Framework | Laravel 13 (PHP 8.4) |
+| Database | PostgreSQL on Supabase |
+| NLP | IBM Watson Natural Language Understanding |
+| PDF parsing | `smalot/pdfparser` |
+| HTTP client | Guzzle |
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+## Endpoints
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+| Method | Path | What it does |
+|---|---|---|
+| `GET` | `/api/job-applications` | List all applications, newest first |
+| `POST` | `/api/job-applications` | Create one; analyzes the job description with Watson NLU |
+| `GET` | `/api/job-applications/{id}` | Get one application |
+| `PUT` | `/api/job-applications/{id}` | Update status, company or position |
+| `DELETE` | `/api/job-applications/{id}` | Delete one application |
+| `POST` | `/api/resume-match` | Upload a PDF resume + job description, get a match score |
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
-
-## Agentic Development
-
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+### Example: create an application
 
 ```bash
-composer require laravel/boost --dev
-
-php artisan boost:install
+curl -X POST http://localhost:8000/api/job-applications \
+  -H "Content-Type: application/json" \
+  -d '{
+    "company_name": "Acme",
+    "position": "Backend Developer",
+    "job_description": "We need a Laravel developer with REST API, PostgreSQL and Docker experience...",
+    "job_url": "https://example.com/jobs/123"
+  }'
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+### Example: resume match
 
-## Contributing
+```bash
+curl -X POST http://localhost:8000/api/resume-match \
+  -F "resume=@resume.pdf" \
+  -F "job_description=We need a Laravel developer with REST API, PostgreSQL and Docker experience..."
+```
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+Response shape:
 
-## Code of Conduct
+```json
+{
+  "match_score": 67,
+  "matched_skills": ["laravel", "rest api"],
+  "missing_skills": ["docker"],
+  "resume_skills": ["..."],
+  "job_skills": ["..."],
+  "recommendation": "Good match. Tailor your resume to highlight missing skills."
+}
+```
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+Rules: the resume must be a PDF up to 2 MB, and the job description at least 50 characters.
 
-## Security Vulnerabilities
+## How the match score works
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+`ResumeMatchService` lowercases the Watson keywords from both texts, then:
 
-## License
+1. **Exact match:** keywords that appear in both lists.
+2. **Partial match:** for each remaining job keyword, any word longer than 3 characters that
+   appears inside a resume keyword counts as a match.
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+Score = matched job keywords ÷ total job keywords × 100. Recommendation bands: 80+ excellent,
+60+ good, 40+ moderate, below 40 low.
+
+## Project layout
+
+```
+app/Http/Controllers/JobApplicationController.php   CRUD + job-description analysis
+app/Http/Controllers/ResumeMatchController.php      PDF upload + match endpoint
+app/Services/WatsonNLUService.php                   All Watson NLU calls (one place to swap providers)
+app/Services/ResumeMatchService.php                 PDF text extraction + matching algorithm
+app/Models/JobApplication.php                       Eloquent model
+database/migrations/..._create_job_applications_table.php
+routes/api.php
+```
+
+## Run it locally
+
+Requirements: PHP 8.4, Composer, a PostgreSQL database (Supabase works), and an IBM Watson NLU
+instance.
+
+```bash
+git clone https://github.com/thembrk/job-tracker-api.git
+cd job-tracker-api
+composer install
+cp .env.example .env
+php artisan key:generate
+# fill in DB_* and WATSON_NLU_API_KEY / WATSON_NLU_URL in .env
+php artisan migrate
+php artisan serve
+```
+
+## Known limits and what I'd do next
+
+This was built as a portfolio project, not hardened for production:
+
+- **No authentication yet.** The routes are open. Next step: put them behind Laravel Sanctum
+  (already installed) and scope records per user.
+- **TLS verification is off** in `WatsonNLUService` (`'verify' => false`, a local-dev workaround).
+  It should use a proper CA bundle and read credentials from `config/services.php`.
+- **`update()` saves `$request->all()`;** it should save only validated fields.
+- **The `match_score` stored on a new application** is a placeholder (keyword count × 5, capped at
+  100). The real resume-vs-job score comes from `/api/resume-match`.
+- **Matching is keyword overlap,** so "JS" and "JavaScript" don't match. Synonym normalization or
+  embeddings would fix that.
+- **Watson calls are synchronous.** Queuing them and caching repeat job descriptions would cut
+  latency and cost.
